@@ -34,6 +34,11 @@ class FileOperationService {
     required ConflictPolicy conflictPolicy,
     required ProgressReporter onProgress,
     CancellationCheck? isCancelled,
+    Set<String> resumeCompleted = const <String>{},
+    Map<String, String> resumeDestinations = const <String, String>{},
+    Future<void> Function(String source, String destination)?
+    onDestinationResolved,
+    Future<void> Function(String source, String destination)? onItemCompleted,
   }) async {
     if (sources.isEmpty) {
       return const OperationResult.failure('Select at least one item.');
@@ -60,40 +65,54 @@ class FileOperationService {
         if (isCancelled?.call() ?? false) {
           throw const OperationCancelledException();
         }
+
+        if (resumeCompleted.contains(source)) {
+          final destination = resumeDestinations[source];
+          if (destination != null) affected.add(destination);
+          continue;
+        }
         if (!entityExists(source)) continue;
 
-        final desired = p.join(targetDir, p.basename(source));
-        final resolved = await _resolveConflict(desired, conflictPolicy);
-        if (resolved == null) continue;
+        String? resolved;
+        final plannedDestination = resumeDestinations[source];
+        if (plannedDestination != null) {
+          // Resume: remove the partial destination from the interrupted run,
+          // then copy this item again from the start.
+          resolved = plannedDestination;
+          if (entityExists(resolved)) await _deleteEntity(resolved);
+        } else {
+          final desired = p.join(targetDir, p.basename(source));
+          resolved = await _resolveConflict(desired, conflictPolicy);
+          if (resolved == null) continue;
+          await onDestinationResolved?.call(source, resolved);
+        }
 
         final itemName = p.basename(source);
-        try {
-          await _copyEntity(
-            source,
-            resolved,
-            onBytes: (bytes) {
-              copiedBytes += bytes;
-              onProgress(
-                totalBytes == 0 ? null : copiedBytes / totalBytes,
-                'Copying $itemName',
-              );
-            },
-            isCancelled: isCancelled,
-          );
-        } on OperationCancelledException {
-          await _deleteQuietly(resolved);
-          rethrow;
-        }
+        await _copyEntity(
+          source,
+          resolved,
+          onBytes: (bytes) {
+            copiedBytes += bytes;
+            onProgress(
+              totalBytes == 0 ? null : copiedBytes / totalBytes,
+              'Copying $itemName',
+            );
+          },
+          isCancelled: isCancelled,
+        );
         affected.add(resolved);
+        await onItemCompleted?.call(source, resolved);
       }
 
-      if (affected.isEmpty) {
+      if (affected.isEmpty && resumeCompleted.isEmpty) {
         return const OperationResult.failure('Nothing was copied.');
       }
       return OperationResult.success(
         'Copied ${affected.length} item(s) to ${p.basename(targetDir)}.',
         affectedPaths: affected,
       );
+    } on OperationCancelledException {
+      return const OperationResult.cancelled();
     } catch (error) {
       return OperationResult.failure(describeOperationError(error));
     }
@@ -105,6 +124,11 @@ class FileOperationService {
     required ConflictPolicy conflictPolicy,
     required ProgressReporter onProgress,
     CancellationCheck? isCancelled,
+    Set<String> resumeCompleted = const <String>{},
+    Map<String, String> resumeDestinations = const <String, String>{},
+    Future<void> Function(String source, String destination)?
+    onDestinationResolved,
+    Future<void> Function(String source, String destination)? onItemCompleted,
   }) async {
     if (sources.isEmpty) {
       return const OperationResult.failure('Select at least one item.');
@@ -134,25 +158,50 @@ class FileOperationService {
           throw const OperationCancelledException();
         }
         final source = sources[index];
+        if (resumeCompleted.contains(source)) {
+          final destination = resumeDestinations[source];
+          if (destination != null) affected.add(destination);
+          continue;
+        }
         if (!entityExists(source)) continue;
 
-        final desired = p.join(targetDir, p.basename(source));
-        final resolved = await _resolveConflict(desired, conflictPolicy);
-        if (resolved == null) continue;
+        String? resolved;
+        final plannedDestination = resumeDestinations[source];
+        if (plannedDestination != null) {
+          resolved = plannedDestination;
+          if (entityExists(resolved)) await _deleteEntity(resolved);
+        } else {
+          final desired = p.join(targetDir, p.basename(source));
+          resolved = await _resolveConflict(desired, conflictPolicy);
+          if (resolved == null) continue;
+          await onDestinationResolved?.call(source, resolved);
+        }
 
         final itemName = p.basename(source);
         onProgress((index + 1) / sources.length, 'Moving $itemName');
         await _moveEntity(source, resolved, isCancelled: isCancelled);
         affected.add(resolved);
+        await onItemCompleted?.call(source, resolved);
       }
 
-      if (affected.isEmpty) {
+      if (affected.isEmpty && resumeCompleted.isEmpty) {
+        // A process can die after rename/copy but before the checkpoint is
+        // written. If every planned destination exists, the move finished.
+        final planned = resumeDestinations.values.toList();
+        if (planned.isNotEmpty && planned.every(entityExists)) {
+          return OperationResult.success(
+            'Move already complete.',
+            affectedPaths: planned,
+          );
+        }
         return const OperationResult.failure('Nothing was moved.');
       }
       return OperationResult.success(
         'Moved ${affected.length} item(s) to ${p.basename(targetDir)}.',
         affectedPaths: affected,
       );
+    } on OperationCancelledException {
+      return const OperationResult.cancelled();
     } catch (error) {
       return OperationResult.failure(describeOperationError(error));
     }
@@ -187,6 +236,8 @@ class FileOperationService {
         removed++;
       }
       return OperationResult.success('Deleted $removed item(s).');
+    } on OperationCancelledException {
+      return const OperationResult.cancelled();
     } catch (error) {
       return OperationResult.failure(describeOperationError(error));
     }
@@ -256,6 +307,8 @@ class FileOperationService {
     required String archiveName,
     required ProgressReporter onProgress,
     CancellationCheck? isCancelled,
+    String? outputPath,
+    Future<void> Function(String path)? onOutputSelected,
   }) async {
     try {
       final output = await _archiveService.compressZip(
@@ -264,13 +317,19 @@ class FileOperationService {
         archiveName: archiveName,
         onProgress: onProgress,
         isCancelled: isCancelled,
+        outputPath: outputPath,
+        onOutputSelected: onOutputSelected,
       );
       return OperationResult.success(
         'Created ${p.basename(output)}.',
         affectedPaths: <String>[output],
       );
     } catch (error) {
-      return OperationResult.failure(describeOperationError(error));
+      final message = describeOperationError(error);
+      if (message.toLowerCase().contains('cancel')) {
+        return OperationResult.cancelled(message);
+      }
+      return OperationResult.failure(message);
     }
   }
 
@@ -278,19 +337,25 @@ class FileOperationService {
     required ExtractOptions options,
     required ProgressReporter onProgress,
     CancellationCheck? isCancelled,
+    Future<void> Function(String root)? onRootSelected,
   }) async {
     try {
       final outputDir = await _archiveService.extract(
         options: options,
         onProgress: onProgress,
         isCancelled: isCancelled,
+        onRootSelected: onRootSelected,
       );
       return OperationResult.success(
         'Extracted to ${p.basename(outputDir)}.',
         affectedPaths: <String>[outputDir],
       );
     } catch (error) {
-      return OperationResult.failure(describeOperationError(error));
+      final message = describeOperationError(error);
+      if (message.toLowerCase().contains('cancel')) {
+        return OperationResult.cancelled(message);
+      }
+      return OperationResult.failure(message);
     }
   }
 
@@ -413,14 +478,6 @@ class FileOperationService {
       await Link(path).delete();
     } else {
       await File(path).delete();
-    }
-  }
-
-  Future<void> _deleteQuietly(String path) async {
-    try {
-      if (entityExists(path)) await _deleteEntity(path);
-    } catch (_) {
-      // Preserve the original error.
     }
   }
 

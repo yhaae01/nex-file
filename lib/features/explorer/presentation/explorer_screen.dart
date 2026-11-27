@@ -9,8 +9,9 @@ import '../../../core/models/operation_types.dart';
 import '../../../core/platform/native_file_channel.dart';
 import '../../../core/storage/storage_access_service.dart';
 import '../../operations/application/operation_controller.dart';
-import '../../operations/domain/archive_service.dart';
+import '../../operations/application/operation_queue_controller.dart';
 import '../../operations/domain/file_operation.dart';
+import '../../operations/domain/operation_job.dart';
 import '../../operations/presentation/operation_dialogs.dart';
 import '../application/explorer_controller.dart';
 import '../application/explorer_state.dart';
@@ -26,7 +27,14 @@ final FutureProvider<List<QuickLocation>> quickLocationsProvider =
       (ref) => ref.watch(fileSystemRepositoryProvider).quickLocations(),
     );
 
-enum _MenuAction { selectAll, newFolder, sort, toggleHidden, storageSettings }
+enum _MenuAction {
+  selectAll,
+  newFolder,
+  sort,
+  toggleHidden,
+  locations,
+  storageSettings,
+}
 
 class ExplorerScreen extends ConsumerStatefulWidget {
   const ExplorerScreen({super.key});
@@ -46,6 +54,7 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(explorerControllerProvider.notifier).initialize();
+        ref.read(operationQueueProvider.notifier).restore();
       }
     });
   }
@@ -59,6 +68,7 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(explorerControllerProvider);
+    final queue = ref.watch(operationQueueProvider);
     final controller = ref.read(explorerControllerProvider.notifier);
     final active = state.active;
     final selected = active.selectedEntries;
@@ -106,9 +116,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
               icon: Icon(_searchOpen ? Icons.search_off_rounded : Icons.search),
             ),
             IconButton(
-              tooltip: 'Switch location',
-              onPressed: _showLocations,
-              icon: const Icon(Icons.storage_rounded),
+              tooltip: 'Operation queue',
+              onPressed: _showQueue,
+              icon: Badge.count(
+                count: queue.attentionCount,
+                isLabelVisible: queue.attentionCount > 0,
+                child: const Icon(Icons.format_list_bulleted_rounded),
+              ),
             ),
             PopupMenuButton<_MenuAction>(
               tooltip: 'More',
@@ -135,6 +149,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
                     label: 'Sort options',
                   ),
                 ),
+                const PopupMenuItem<_MenuAction>(
+                  value: _MenuAction.locations,
+                  child: _MenuRow(
+                    icon: Icons.storage_rounded,
+                    label: 'Switch location',
+                  ),
+                ),
                 CheckedPopupMenuItem<_MenuAction>(
                   value: _MenuAction.toggleHidden,
                   checked: state.showHidden,
@@ -154,6 +175,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
         body: Column(
           children: <Widget>[
             if (_searchOpen) _searchField(state.activePane),
+            if (queue.resumableCount > 0 && !queue.processing)
+              _QueueBanner(
+                count: queue.resumableCount,
+                onResume: () =>
+                    ref.read(operationQueueProvider.notifier).resumeAll(),
+                onView: _showQueue,
+              ),
             const OperationProgressBar(),
             if (active.isSelectionMode)
               SelectionToolbar(
@@ -300,6 +328,8 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
         _showSortSheet(state.activePane);
       case _MenuAction.toggleHidden:
         controller.toggleShowHidden();
+      case _MenuAction.locations:
+        _showLocations();
       case _MenuAction.storageSettings:
         _openStorageSettings();
     }
@@ -360,33 +390,24 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
       policy = chosen;
     }
 
-    final operations = ref.read(operationControllerProvider.notifier);
+    final queue = ref.read(operationQueueProvider.notifier);
     final paneId = active.id;
-    final result = await operations.run(
-      label: move
-          ? 'Moving ${sources.length} item(s)'
-          : 'Copying ${sources.length} item(s)',
-      task: (progress, cancelled) => move
-          ? service.move(
-              sources: sources,
-              targetDir: target,
-              conflictPolicy: policy,
-              onProgress: progress,
-              isCancelled: cancelled,
-            )
-          : service.copy(
-              sources: sources,
-              targetDir: target,
-              conflictPolicy: policy,
-              onProgress: progress,
-              isCancelled: cancelled,
-            ),
-    );
+    final result = move
+        ? await queue.enqueueMove(
+            sources: sources,
+            targetDir: target,
+            conflictPolicy: policy,
+          )
+        : await queue.enqueueCopy(
+            sources: sources,
+            targetDir: target,
+            conflictPolicy: policy,
+          );
     if (!mounted) return;
 
     _showResult(result);
     if (result.success) {
-      ref.read(explorerControllerProvider.notifier).clearSelection(paneId);
+      _clearSelectionIfUnchanged(paneId, sources);
     }
   }
 
@@ -398,20 +419,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     final confirmed = await confirmDelete(context, entries: entries);
     if (!confirmed || !mounted) return;
 
-    final operations = ref.read(operationControllerProvider.notifier);
-    final service = ref.read(fileOperationServiceProvider);
-    final result = await operations.run(
-      label: 'Deleting ${entries.length} item(s)',
-      task: (progress, cancelled) => service.delete(
-        paths: entries.map((entry) => entry.path).toList(),
-        onProgress: progress,
-        isCancelled: cancelled,
-      ),
-    );
+    final paths = entries.map((entry) => entry.path).toList();
+    final queue = ref.read(operationQueueProvider.notifier);
+    final result = await queue.enqueueDelete(paths: paths);
     if (!mounted) return;
     _showResult(result);
     if (result.success) {
-      ref.read(explorerControllerProvider.notifier).clearSelection(active.id);
+      _clearSelectionIfUnchanged(active.id, paths);
     }
   }
 
@@ -457,22 +471,17 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     );
     if (request == null || !mounted) return;
 
-    final operations = ref.read(operationControllerProvider.notifier);
-    final service = ref.read(fileOperationServiceProvider);
-    final result = await operations.run(
-      label: 'Compressing ${entries.length} item(s)',
-      task: (progress, cancelled) => service.compress(
-        sources: entries.map((entry) => entry.path).toList(),
-        destinationDir: request.destinationDir,
-        archiveName: request.archiveName,
-        onProgress: progress,
-        isCancelled: cancelled,
-      ),
+    final sources = entries.map((entry) => entry.path).toList();
+    final queue = ref.read(operationQueueProvider.notifier);
+    final result = await queue.enqueueCompress(
+      sources: sources,
+      destinationDir: request.destinationDir,
+      archiveName: request.archiveName,
     );
     if (!mounted) return;
     _showResult(result);
     if (result.success) {
-      ref.read(explorerControllerProvider.notifier).clearSelection(active.id);
+      _clearSelectionIfUnchanged(active.id, sources);
     }
   }
 
@@ -492,22 +501,14 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     );
     if (request == null || !mounted) return;
 
-    final operations = ref.read(operationControllerProvider.notifier);
-    final service = ref.read(fileOperationServiceProvider);
+    final queue = ref.read(operationQueueProvider.notifier);
     final paneId = active.id;
-    final result = await operations.run(
-      label: 'Extracting ${archive.name}',
-      task: (progress, cancelled) => service.extract(
-        options: ExtractOptions(
-          archivePath: archive.path,
-          destinationDir: request.destinationDir,
-          password: request.password,
-          createSubfolder: request.createSubfolder,
-          conflictPolicy: request.conflictPolicy,
-        ),
-        onProgress: progress,
-        isCancelled: cancelled,
-      ),
+    final result = await queue.enqueueExtract(
+      archivePath: archive.path,
+      destinationDir: request.destinationDir,
+      password: request.password,
+      createSubfolder: request.createSubfolder,
+      conflictPolicy: request.conflictPolicy,
     );
     if (!mounted) return;
 
@@ -516,7 +517,7 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
       return;
     }
 
-    ref.read(explorerControllerProvider.notifier).clearSelection(paneId);
+    _clearSelectionIfUnchanged(paneId, <String>[archive.path]);
     final output = result.affectedPaths.isEmpty
         ? request.destinationDir
         : result.affectedPaths.first;
@@ -643,6 +644,15 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     );
   }
 
+  Future<void> _showQueue() {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => const _OperationQueueSheet(),
+    );
+  }
+
   Future<void> _showLocations() async {
     final paneId = ref.read(explorerControllerProvider).activePane;
     final chosen = await showModalBottomSheet<String>(
@@ -672,9 +682,30 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     await const StorageAccessService().openSettings();
   }
 
+  void _clearSelectionIfUnchanged(PaneId paneId, Iterable<String> submitted) {
+    final pane = ref.read(explorerControllerProvider).panes[paneId];
+    if (pane == null) return;
+    final expected = submitted.toSet();
+    if (pane.selectedPaths.length == expected.length &&
+        pane.selectedPaths.containsAll(expected)) {
+      ref.read(explorerControllerProvider.notifier).clearSelection(paneId);
+    }
+  }
+
   void _showResult(OperationResult result) {
     if (!mounted) return;
     final scheme = Theme.of(context).colorScheme;
+
+    if (result.cancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${result.message} Progress was saved in the queue.'),
+          action: SnackBarAction(label: 'Queue', onPressed: _showQueue),
+        ),
+      );
+      return;
+    }
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -856,4 +887,315 @@ class _SortSheet extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _QueueBanner extends StatelessWidget {
+  const _QueueBanner({
+    required this.count,
+    required this.onResume,
+    required this.onView,
+  });
+
+  final int count;
+  final VoidCallback onResume;
+  final VoidCallback onView;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Material(
+      color: scheme.tertiaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              Icons.restore_rounded,
+              size: 20,
+              color: scheme.onTertiaryContainer,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$count operation(s) can be resumed.',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onTertiaryContainer,
+                ),
+              ),
+            ),
+            TextButton(onPressed: onView, child: const Text('View')),
+            FilledButton.tonal(
+              onPressed: onResume,
+              child: const Text('Resume'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OperationQueueSheet extends ConsumerWidget {
+  const _OperationQueueSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final queue = ref.watch(operationQueueProvider);
+    final controller = ref.read(operationQueueProvider.notifier);
+    final theme = Theme.of(context);
+    final hasFinished = queue.jobs.any(
+      (job) => job.status == OperationJobStatus.completed,
+    );
+
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.7,
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 8, 6),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Operation queue',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          queue.jobs.isEmpty
+                              ? 'No saved operations'
+                              : '${queue.jobs.length} operation(s)',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (queue.resumableCount > 0)
+                    TextButton(
+                      onPressed: controller.resumeAll,
+                      child: const Text('Resume all'),
+                    ),
+                  if (hasFinished)
+                    IconButton(
+                      tooltip: 'Clear finished',
+                      onPressed: controller.clearFinished,
+                      icon: const Icon(Icons.cleaning_services_outlined),
+                    ),
+                ],
+              ),
+            ),
+            if (!queue.restored) const LinearProgressIndicator(minHeight: 2),
+            const Divider(height: 1),
+            Expanded(
+              child: queue.jobs.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.playlist_add_check_circle_outlined,
+                              size: 42,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              queue.restored
+                                  ? 'Queued copy, move, and archive operations '
+                                        'will appear here.'
+                                  : 'Loading queue...',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: queue.jobs.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final job = queue.jobs[index];
+                        return _QueueJobTile(
+                          job: job,
+                          onResume: job.canResume
+                              ? () {
+                                  controller.resumeJob(job.id);
+                                }
+                              : null,
+                          onRemove: job.isActive
+                              ? null
+                              : () async {
+                                  final removed = await controller.removeJob(
+                                    job.id,
+                                  );
+                                  if (!context.mounted) return;
+                                  if (!removed) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'This operation is still running.',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QueueJobTile extends StatelessWidget {
+  const _QueueJobTile({
+    required this.job,
+    required this.onResume,
+    required this.onRemove,
+  });
+
+  final OperationJob job;
+  final VoidCallback? onResume;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final statusColor = switch (job.status) {
+      OperationJobStatus.completed => scheme.primary,
+      OperationJobStatus.failed => scheme.error,
+      OperationJobStatus.paused => scheme.tertiary,
+      OperationJobStatus.running => scheme.primary,
+      OperationJobStatus.pending => scheme.onSurfaceVariant,
+    };
+    final percent = job.fraction == null
+        ? ''
+        : ' ${(job.fraction! * 100).round()}%';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(_jobIcon(job.kind), color: statusColor, size: 21),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      job.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${_jobStatusLabel(job.status)}$percent • ${job.detail}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: statusColor,
+                      ),
+                    ),
+                    if (job.error != null &&
+                        job.error!.isNotEmpty &&
+                        job.error != job.detail) ...<Widget>[
+                      const SizedBox(height: 3),
+                      Text(
+                        job.error!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (onResume != null)
+                IconButton(
+                  tooltip: 'Resume',
+                  onPressed: onResume,
+                  icon: const Icon(Icons.play_arrow_rounded),
+                ),
+              if (onRemove != null)
+                IconButton(
+                  tooltip: 'Remove from queue',
+                  onPressed: onRemove,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+            ],
+          ),
+          if (job.status == OperationJobStatus.running || job.fraction != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(50, 6, 12, 0),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: job.fraction,
+                  minHeight: 4,
+                  color: statusColor,
+                  backgroundColor: statusColor.withValues(alpha: 0.15),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String _jobStatusLabel(OperationJobStatus status) {
+  return switch (status) {
+    OperationJobStatus.pending => 'Queued',
+    OperationJobStatus.running => 'Running',
+    OperationJobStatus.paused => 'Paused',
+    OperationJobStatus.completed => 'Completed',
+    OperationJobStatus.failed => 'Failed',
+  };
+}
+
+IconData _jobIcon(OperationJobKind kind) {
+  return switch (kind) {
+    OperationJobKind.copy => Icons.content_copy_rounded,
+    OperationJobKind.move => Icons.drive_file_move_rounded,
+    OperationJobKind.delete => Icons.delete_outline_rounded,
+    OperationJobKind.compress => Icons.folder_zip_outlined,
+    OperationJobKind.extract => Icons.unarchive_outlined,
+  };
 }

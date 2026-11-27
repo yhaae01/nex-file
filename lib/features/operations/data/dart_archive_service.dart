@@ -106,6 +106,8 @@ class DartArchiveService implements ArchiveService {
     required String archiveName,
     ProgressReporter? onProgress,
     CancellationCheck? isCancelled,
+    String? outputPath,
+    Future<void> Function(String path)? onOutputSelected,
   }) async {
     if (sourcePaths.isEmpty) {
       throw const ArchiveServiceException(
@@ -123,26 +125,39 @@ class DartArchiveService implements ArchiveService {
     if (!name.toLowerCase().endsWith('.zip')) name = '$name.zip';
 
     await Directory(destinationDir).create(recursive: true);
-    final outputPath = uniquePathSync(p.join(destinationDir, name));
+    final targetPath =
+        outputPath ?? uniquePathSync(p.join(destinationDir, name));
 
     // Writing the archive inside a folder that is being compressed would make
     // the encoder include its own growing output.
     for (final source in sourcePaths) {
-      if (isSameOrInside(source, outputPath)) {
+      if (isSameOrInside(source, targetPath)) {
         throw const ArchiveServiceException(
           'Choose an archive destination outside the folder being compressed.',
         );
       }
     }
 
+    if (outputPath != null && entityExists(outputPath)) {
+      final type = await FileSystemEntity.type(outputPath, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        throw const ArchiveServiceException(
+          'The archive path is a folder. Choose another name.',
+        );
+      }
+      // A resumed compression restarts from a clean archive file.
+      await File(outputPath).delete();
+    }
+    await onOutputSelected?.call(targetPath);
+
     onProgress?.call(null, 'Building archive...');
     try {
       // ZIP encoding runs off the UI isolate. The archive package streams file
       // contents to disk, so memory use stays bounded by the codec buffers.
-      await Isolate.run(() => _writeZip(sourcePaths, outputPath));
+      await Isolate.run(() => _writeZip(sourcePaths, targetPath));
     } catch (error) {
       try {
-        if (entityExists(outputPath)) await File(outputPath).delete();
+        if (entityExists(targetPath)) await File(targetPath).delete();
       } catch (_) {
         // Best effort cleanup of a partial archive.
       }
@@ -150,7 +165,7 @@ class DartArchiveService implements ArchiveService {
     }
 
     onProgress?.call(1, 'Archive created');
-    return outputPath;
+    return targetPath;
   }
 
   @override
@@ -158,6 +173,7 @@ class DartArchiveService implements ArchiveService {
     required ExtractOptions options,
     ProgressReporter? onProgress,
     CancellationCheck? isCancelled,
+    Future<void> Function(String root)? onRootSelected,
   }) async {
     final preview = await inspect(
       options.archivePath,
@@ -171,6 +187,7 @@ class DartArchiveService implements ArchiveService {
     }
 
     final root = options.rootFor(preview);
+    await onRootSelected?.call(root);
     await Directory(root).create(recursive: true);
 
     if (preview.format == ArchiveFormat.rar) {

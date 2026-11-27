@@ -55,6 +55,8 @@ restricted Android directories (`Android/data`, `Android/obb`).
 | Android SDK check | `device_info_plus` | `^13.3.0` | Pick legacy vs. MANAGE permission path |
 | Paths | `path` | `^1.9.1` | Cross-platform path handling |
 | Sharing | Android `MethodChannel` | — | Explicit `ACTION_SEND*` + FileProvider demo |
+| Queue persistence | `path_provider` + JSON | `^2.1.6` | Atomic job file in the app support directory |
+| Background notification | Kotlin foreground service | — | `dataSync` FGS; Dart keeps the file I/O |
 | Project id | `nex_file` / `com.example.nex_file` | — | Rename before publishing |
 
 `permission_handler` is pinned to 12.x: 13.x requires `compileSdk 37`, while the
@@ -69,6 +71,7 @@ directly; all mutations go through controllers and services.
 core/
   models/operation_types.dart        ConflictPolicy, ProgressReporter, CancellationCheck
   platform/native_file_channel.dart  Dart side of the Android share/open channel
+  platform/foreground_operation_service.dart  FGS start/update/stop channel
   storage/storage_access_service.dart Permission matrix
   theme/, utils/
 
@@ -77,15 +80,18 @@ features/explorer/
   data/local_file_system_repository.dart
   application/explorer_state.dart    Immutable PaneState / ExplorerState
   application/explorer_controller.dart Riverpod Notifier: panes, nav, selection
-  presentation/explorer_screen.dart  App bar, search, split layout, flows
+  presentation/explorer_screen.dart  App bar, queue UI, split layout, flows
   presentation/widgets/              BrowserPane, breadcrumb, transfer bar, toolbars
 
 features/operations/
   domain/archive_service.dart        Preview/ExtractOptions/ArchiveService
   domain/file_operation.dart         OperationResult, error mapping
+  domain/operation_job.dart          Serializable queue job + checkpoint
   data/dart_archive_service.dart     archive + flutter_rar implementation
   data/file_operation_service.dart   Copy/move/delete/rename/compress/extract
+  data/operation_queue_store.dart    Atomic JSON queue persistence
   application/operation_controller.dart Progress, cancellation, refresh
+  application/operation_queue_controller.dart Sequential runner + resume
   presentation/operation_dialogs.dart   All dialogs
 
 features/permissions/
@@ -103,6 +109,12 @@ ExplorerController (Notifier<ExplorerState>)
   ├── FileSystemRepository ──► dart:io directory listing
   └── FileOperationService ──► ArchiveService ──► archive (ZIP)
                                                └─► FlutterRar (native UnRAR)
+
+OperationQueueController (Notifier<OperationQueueState>)
+  ├── restores pending jobs; interrupted running jobs become paused
+  ├── executes jobs sequentially through OperationController
+  ├── persists checkpoints after each top-level item / archive output
+  └── ForegroundOperationService ──► dataSync notification
 
 OperationController (Notifier<OperationState>)
   ├── throttled progress into a persistent strip
@@ -171,6 +183,66 @@ final sideBySide = constraints.maxWidth >= 720 ||
 The middle transfer bar is both a visual divider and the cross-pane quick
 action bar (copy/move selection to the other pane).
 
+### 2.5 Background operations and the resumable queue
+
+Copy, move, delete, ZIP compress, and extract go through a persisted queue.
+Rename, new folder, and share stay inline. The queue is deliberately small:
+
+```dart
+class OperationJob {
+  final String id;
+  final OperationJobKind kind;   // copy, move, delete, compress, extract
+  final String label;
+  final Map<String, dynamic> payload;     // paths, conflict policy, flags
+  final Map<String, dynamic> checkpoint;  // completed items / output paths
+  final OperationJobStatus status;        // pending, running, paused, completed, failed
+  final String detail;
+  final String? error;
+  final double? fraction;
+}
+```
+
+* Jobs are saved atomically to
+  `<app-support-dir>/operation_queue.json`. Finished jobs beyond the newest 50
+  are pruned; queued, paused, and failed jobs are retained until removed by the
+  user.
+* Only one job runs at a time. New submissions append to the queue and their
+  Future completes when that job reaches a terminal state.
+* The Kotlin `OperationForegroundService` is started for the drain, with type
+  `dataSync` and a low-importance progress notification. It owns the
+  notification/lifecycle only: the Flutter engine still performs all file I/O.
+  Progress updates call the running service instance directly, so they keep
+  working when the activity is in the background.
+* Cancellation marks the active job `paused`, persists its checkpoint, and
+  pauses the drain; jobs behind it stay `pending` until Resume. The app bar
+  queue icon shows an attention badge; an in-app banner offers **View** and
+  **Resume**. The queue sheet can resume or remove paused, failed, and pending
+  jobs and can clear completed ones.
+* On app start, `pending` jobs are restored and run automatically. A job that
+  was `running` when the process died is conservatively marked `paused`; the user
+  chooses when to resume it.
+
+Resume semantics:
+
+| Kind | Checkpoint / resume behavior |
+|---|---|
+| Copy / Move | Granularity is the **top-level selected item**. Completed items are skipped. A planned destination that is only partially written is deleted and recopied before its source is copied again. Move treats all planned destinations existing with missing sources as already complete. |
+| Delete | Idempotent: missing paths are skipped; re-running continues through the list. |
+| Compress | The output `.zip` path is chosen once and checkpointed. A resumed job deletes the partial archive and encodes again, so there is no duplicate archive. |
+| Extract | The extraction root is chosen once and checkpointed. A resumed job removes that root only when the job created it and it is not the user's destination directory; a pre-existing wrapper folder is never deleted. |
+
+Passwords are held in memory only and are **never** serialized. On restore, any
+unfinished encrypted extract job is marked failed with a password-required
+error, because the password is gone. The job must be removed and the archive
+submitted again. This is an intentional trade-off.
+
+Limitations are explicit: the foreground service reduces the chance of Android
+killing the process while the app is backgrounded; it does not make the queue
+immortal. If the process is killed, recovery comes from the persisted spec on
+next launch, not from a background Dart isolate. ZIP compression runs in a
+short-lived isolate, but ZIP extraction and RAR work still run on the Flutter UI
+isolate, so a very large archive can still make the UI less responsive.
+
 ---
 
 ## 3. UI / UX and interaction flows
@@ -181,7 +253,7 @@ Single-pane:
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Super File Explorer      [split] [search] [⋯] │
+│ Super File Explorer   [split] [search] [queue] [⋯] │
 ├──────────────────────────────────────────────┤
 │ (operation progress strip, when running)      │
 ├──────────────────────────────────────────────┤
@@ -207,6 +279,12 @@ Split landscape:
 ```
 
 Portrait split stacks the same panes with a 46px horizontal transfer bar.
+
+The queue button in the app bar carries an attention badge for pending, paused,
+and failed jobs. When resumable jobs exist and nothing is processing, a banner
+below the app bar offers **View** / **Resume**. The queue bottom sheet lists each
+job's kind, status, detail, progress, and Resume/Remove actions; completed jobs
+can be cleared.
 
 ### 3.2 Pane anatomy
 
@@ -249,9 +327,12 @@ disappears when it becomes empty.
 3. The destination is the **other pane's current directory** — no dialog.
 4. If any basename already exists there, a conflict dialog appears:
    Replace / Keep both (numbered suffix) / Skip.
-5. The progress strip reports bytes copied; Cancel stops between chunks.
+5. The job enters the persisted queue and starts (or waits for earlier jobs).
+   The progress strip reports bytes copied; Cancel pauses between chunks and
+   keeps a resume checkpoint.
 6. On success both panes refresh, the source selection clears, and a snackbar
-   reports the destination.
+   reports the destination. If the job was paused, the snackbar links to the
+   queue instead.
 
 **In single mode**
 
@@ -274,7 +355,8 @@ source == destination is rejected. Symlinks are skipped in v1.
 1. Select items → Delete.
 2. Confirmation lists up to three names and warns it cannot be undone.
 3. Deletion is recursive for folders; root `/` is explicitly rejected.
-4. Both panes refresh; the operation is cancellable between items.
+4. The job is queued; both panes refresh on success. Cancel pauses between
+   items, and resuming skips paths that are already gone.
 
 ### 3.6 Rename
 
@@ -292,8 +374,10 @@ source == destination is rejected. Symlinks are skipped in v1.
    the selection, and an editable destination (current/other pane chips).
 3. `.zip` is appended when missing; an existing archive gets a unique name.
 4. `ZipFileEncoder` runs inside `Isolate.run`, so UI stays responsive.
-5. The progress strip is indeterminate while building (the encoder does not
-   emit granular progress), then both panes refresh.
+5. The job is queued and its output path is checkpointed before encoding. The
+   progress strip is indeterminate while building (the encoder does not emit
+   granular progress), then both panes refresh. Cancellation is cooperative
+   before/after the isolate; a resumed job replaces the partial archive.
 
 ### 3.8 Extract (ZIP / RAR)
 
@@ -309,7 +393,9 @@ source == destination is rejected. Symlinks are skipped in v1.
 6. ZIP is extracted entry by entry from an `InputFileStream` (no full-file read).
    RAR is extracted by native UnRAR into a system-temp staging folder, then
    merged into the destination with the chosen conflict policy.
-7. On success the snackbar offers **Open**, which navigates the active pane to
+7. The job is queued. Its stable output root is checkpointed so a resume can
+   remove the job-owned partial folder and extract again.
+8. On success the snackbar offers **Open**, which navigates the active pane to
    the output folder.
 
 ### 3.9 Share
@@ -340,7 +426,9 @@ source == destination is rejected. Symlinks are skipped in v1.
 
 * Persistent progress strip with label, detail, determinate/indeterminate bar,
   and Cancel.
-* Success/error snackbars; errors use the error-container colour.
+* Queue attention badge and resume banner for interrupted/pending work.
+* Success/error snackbars; errors use the error-container colour. A paused job
+  says its progress was saved and links to the queue.
 * Tooltips on every icon-only control.
 * Large tap targets (tiles ~56px minimum; compact nav icons are 30px visual
   with Material tap-target expansion).
@@ -359,10 +447,18 @@ source == destination is rejected. Symlinks are skipped in v1.
 <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
     android:maxSdkVersion="29" />
 <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
 <application
     android:label="Super File Explorer"
     android:requestLegacyExternalStorage="true" ...>
+
+    <service
+        android:name=".OperationForegroundService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
 
     <provider
         android:name="androidx.core.content.FileProvider"
@@ -446,12 +542,60 @@ The app never auto-opens settings on first launch; `StoragePermissionGate`
 explains why full access is needed, offers Grant, a Check-again action, and an
 Open-settings path after permanent denial. It re-checks on app resume.
 
+On Android 13+, `POST_NOTIFICATIONS` is requested when the first queued
+operation starts the foreground service. Denial does not stop the file
+operation; Android simply hides the progress notification.
+
 **SAF fallback (designed, not implemented):** use
 `ACTION_OPEN_DOCUMENT_TREE`, `takePersistableUriPermission`, and a
 `DocumentFile`-backed repository for folders that `MANAGE_EXTERNAL_STORAGE`
 cannot reach (`Android/data`, `Android/obb` on Android 11+) and for Play Store
 distribution where All-files access is restricted. Keep the repository
 interface so panes do not change.
+
+### 4.4 Foreground operation service
+
+Dart wrapper (`lib/core/platform/foreground_operation_service.dart`) uses the
+channel `com.superfileexplorer/foreground`:
+
+```dart
+Future<void> start({required String title, required String text});
+Future<void> update({required String title, required String text, int progress});
+Future<void> stop();
+```
+
+`start` requests notification permission once, then calls
+`startForegroundService` with `ACTION_START`. Kotlin owns a low-importance channel
+and a single notification; the content intent returns to `MainActivity`.
+
+```kotlin
+class OperationForegroundService : Service() {
+    companion object {
+        @Volatile var instance: OperationForegroundService? = null
+    }
+
+    override fun onCreate() { instance = this; createChannel() }
+
+    override fun onStartCommand(...): Int {
+        startForeground(NOTIFICATION_ID, buildNotification())
+        started = true
+        return START_NOT_STICKY
+    }
+
+    fun updateFromDart(title: String, text: String, progress: Int) {
+        if (!started) return
+        notificationManager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    fun stopFromDart() { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+}
+```
+
+`MainActivity` calls `instance.updateFromDart(...)` / `stopFromDart()` directly
+for updates. Calling `startService` for every progress tick would hit Android's
+background-service start restrictions once the activity is backgrounded.
+`START_NOT_STICKY` avoids restarting an empty service after process death; queue
+recovery happens in Dart on the next launch. The service contains no file logic.
 
 ---
 
@@ -509,11 +653,13 @@ builds cleanly on this Android toolchain.
 | Rename to an existing name | Automatically `name (1).ext` | Prompt with conflict options |
 | Password-protected ZIP/RAR | Password field + preview retry; friendly error on wrong password | Biometric/password vault is out of scope |
 | Encrypted headers on RAR | Preview fails until password supplied; extraction passes it to UnRAR | — |
-| Large file copy | `File.openRead` → `openWrite` streaming, byte progress, cancel between chunks | Copy in isolate + foreground notification |
-| Large ZIP creation | Background isolate; indeterminate progress | SendPort progress + cancel |
-| Large ZIP extraction | Per-entry progress, cancel between entries; decoding runs on UI isolate in v1 | Move whole extraction to isolate with progress port |
+| Large file copy | `File.openRead` → `openWrite` streaming, byte progress, cancel between chunks; queued with a foreground notification | Copy in isolate + per-chunk resume journal |
+| Large ZIP creation | Queued; deterministic output path; `Isolate.run`; indeterminate progress; cancel before/after the isolate | SendPort progress + isolate cancellation |
+| Large ZIP extraction | Queued; stable output root checkpoint; per-entry progress, cancel between entries; decoding runs on UI isolate in v1 | Move whole extraction to isolate with progress port |
 | RAR extraction cancellation | Cooperative only before/after native call and during merge | Native cancel plumbing |
-| App killed mid-operation | Partial destination remains; no journal/resume | WorkManager/foreground service + temp-file journal |
+| App killed mid-operation | Persisted queue restores on next launch; a running job becomes paused. Resume skips completed top-level items and recopies planned partial destinations. Foreground service reduces eviction but is not sticky. | Temp-file journal that can distinguish completed partial files; optional auto-resume |
+| Encrypted archive job after process death | Password is memory-only, so the job cannot resume; it fails with a password-required error and must be submitted again | Session password vault with explicit opt-in |
+| Notification permission denied (13+) | File operation continues; progress notification may be hidden | In-app warning on first denial |
 | Storage full / read-only SD | `ENOSPC` and `EROFS` mapped to actionable messages | Free-space precheck |
 | Permission denied (`EACCES`) | “Grant full storage access” message | Navigate directly to the app settings page |
 | Cross-volume move (EXDEV) | Streaming copy then delete | Preserve progress granularity for the copy phase |
@@ -524,10 +670,10 @@ builds cleanly on this Android toolchain.
 | Source disappears mid-operation | Skipped; other items continue | Report per-item failures |
 | Zip Slip / absolute archive paths | Sanitized and skipped | Add an extraction report |
 | Unknown/unsupported archive | Extract button only enabled for `.zip`/`.rar`; service throws clear error | Add 7z/tar |
-| Huge archive (>200 entries) | Dialog warns extraction may take minutes | Estimated time + background mode |
+| Huge archive (>200 entries) | Dialog warns extraction may take minutes; extraction is queued with foreground progress | Estimated time + isolate extraction |
 | Filter with no matches | Dedicated empty state + Clear search | — |
 | Stale async listings | Per-pane generation counter | — |
-| Multi-window / pane switch mid-operation | Operation targets captured at start; both panes refresh on completion | Allow queued operations |
+| Multi-window / pane switch mid-operation | Operation targets captured at start; jobs run sequentially; both panes refresh on completion | — |
 | SAF-only folders (`Android/data`) | Not accessible in v1 | Document-tree access |
 | SD card mounted read-only | Write error surfaces with explanation | Offer read-only browsing mode |
 
@@ -588,15 +734,11 @@ final policy = conflicts.isEmpty
     ? ConflictPolicy.keepBoth
     : await showConflictDialog(context, conflicts: conflicts);
 
-final result = await operations.run(
-  label: 'Copying ${sources.length} item(s)',
-  task: (progress, cancelled) => service.copy(
-    sources: sources,
-    targetDir: target,
-    conflictPolicy: policy,
-    onProgress: progress,
-    isCancelled: cancelled,
-  ),
+final queue = ref.read(operationQueueProvider.notifier);
+final result = await queue.enqueueCopy(
+  sources: sources,
+  targetDir: target,
+  conflictPolicy: policy,
 );
 ```
 
@@ -605,6 +747,14 @@ final result = await operations.run(
 `OperationController.run` accepts the service callback, throttles progress to
 80 ms, exposes `cancel()`, refreshes loaded panes after success, and resets the
 strip in `finally`. `OperationState.fraction == null` means indeterminate.
+
+`OperationQueueController` owns the serialized queue. `enqueueCopy`, `enqueueMove`,
+`enqueueDelete`, `enqueueCompress`, and `enqueueExtract` return a Future that
+completes when that job becomes completed, failed, or paused. A single `_drain`
+loop starts the foreground service, runs the next pending job through
+`OperationController`, persists checkpoints, and stops the service when no jobs
+remain. `restore()` loads the JSON file, marks previously running jobs paused,
+and auto-drains pending jobs.
 
 ### 7.4 FileProvider and share
 
@@ -634,11 +784,15 @@ flutter build apk --debug
 Current verification result:
 
 * `flutter analyze` — no issues.
-* `flutter test` — 6 tests pass (4 pane-state, 1 ZIP round-trip, 1 explorer/split-pane widget test).
+* `flutter test` — 15 tests pass (4 pane-state, 1 ZIP round-trip, 2 job
+  serialization, 3 copy/move resume, 4 queue integration/recovery, 1 explorer/
+  split-pane widget test).
 * `flutter build apk --debug` — success, APK at
-  `build/app/outputs/flutter-apk/app-debug.apk`.
+  `build/app/outputs/flutter-apk/app-debug.apk`. This compiles the Kotlin
+  `OperationForegroundService` and packages the manifest/service declaration.
 * Runtime behavior on a physical device (permission flow, FileProvider share
-  targets, RAR extraction) has **not** been device-tested in this environment.
+  targets, RAR extraction, notification updates, background execution) has
+  **not** been device-tested in this environment.
 
 ### 7.6 Branding / release checklist
 
@@ -651,6 +805,8 @@ Current verification result:
 5. Add an app icon and splash screen.
 6. Run `flutter test` and a real-device smoke test of:
    permission grant/revoke, SD-card write, copy to other pane, conflict policy,
+   minimize the app during a large copy and watch the notification, cancel and
+   resume from the banner, force-stop/relaunch and resume a paused job,
    ZIP round-trip, RAR with password, multi-file share, and open-with.
 
 ---
@@ -661,10 +817,13 @@ Current verification result:
 search in `FileSystemRepository` with cancellation and a results view; do not
 block the listing stream.
 
-**Background execution** — operations live with the Flutter process. Next:
-foreground service (`FOREGROUND_SERVICE_DATA_SYNC` +
-notification) or WorkManager for copy/compress/extract, plus a persisted queue
-and resumable temp files. This is required for multi-GB archives.
+**Background execution** — copy, move, delete, ZIP compress, and extract are
+persisted in a sequential queue and run under a `dataSync` foreground service
+with a progress notification. Remaining: auto-resume after process death
+(currently an explicit Resume action), password re-entry for encrypted jobs,
+true background-isolate execution for archive encoding/extraction, and
+WorkManager if jobs must outlive the process. This matters for multi-GB
+archives and slow SD cards.
 
 **SAF** — implement a `DocumentFile` repository adapter and persisted tree
 permissions for restricted directories and Play-compliant distribution.

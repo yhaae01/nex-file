@@ -6,13 +6,21 @@ class OperationResult {
   const OperationResult.success(
     this.message, {
     this.affectedPaths = const <String>[],
-  }) : success = true;
+  }) : success = true,
+       cancelled = false;
 
   const OperationResult.failure(this.message)
     : success = false,
+      cancelled = false,
+      affectedPaths = const <String>[];
+
+  const OperationResult.cancelled([this.message = 'Operation paused.'])
+    : success = false,
+      cancelled = true,
       affectedPaths = const <String>[];
 
   final bool success;
+  final bool cancelled;
   final String message;
   final List<String> affectedPaths;
 }

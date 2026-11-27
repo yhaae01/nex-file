@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/models/operation_types.dart';
+import '../../../core/platform/foreground_operation_service.dart';
 import '../../explorer/application/explorer_controller.dart';
 import '../data/dart_archive_service.dart';
 import '../data/file_operation_service.dart';
@@ -53,7 +56,7 @@ class OperationState {
       detail: detail ?? this.detail,
       fraction: identical(fraction, _unset)
           ? this.fraction
-          : fraction as double?,
+          : (fraction as num?)?.toDouble(),
       cancellable: cancellable ?? this.cancellable,
     );
   }
@@ -106,6 +109,13 @@ class OperationController extends Notifier<OperationState> {
         }
         _lastProgress = now;
         state = state.copyWith(fraction: fraction, detail: detail);
+        unawaited(
+          ForegroundOperationService.update(
+            title: label,
+            text: detail,
+            fraction: fraction,
+          ),
+        );
       }, () => _cancelRequested);
 
       if (result.success && refreshOnSuccess && ref.mounted) {

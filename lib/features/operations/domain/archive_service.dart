@@ -71,6 +71,7 @@ class ExtractOptions {
     this.password,
     this.createSubfolder = true,
     this.conflictPolicy = ConflictPolicy.keepBoth,
+    this.outputRoot,
   });
 
   final String archivePath;
@@ -79,8 +80,13 @@ class ExtractOptions {
   final bool createSubfolder;
   final ConflictPolicy conflictPolicy;
 
+  /// Stable root recorded by a queued extraction so a resume writes into the
+  /// same folder instead of creating a numbered sibling.
+  final String? outputRoot;
+
   /// Folder the archive contents are written into.
   String rootFor(ArchivePreview preview) {
+    if (outputRoot != null) return outputRoot!;
     if (!createSubfolder || preview.singleRootFolder != null) {
       return destinationDir;
     }
@@ -113,6 +119,8 @@ abstract interface class ArchiveService {
     required String archiveName,
     ProgressReporter? onProgress,
     CancellationCheck? isCancelled,
+    String? outputPath,
+    Future<void> Function(String path)? onOutputSelected,
   });
 
   /// Extracts ZIP or RAR into the folder chosen for [options].
@@ -120,5 +128,6 @@ abstract interface class ArchiveService {
     required ExtractOptions options,
     ProgressReporter? onProgress,
     CancellationCheck? isCancelled,
+    Future<void> Function(String root)? onRootSelected,
   });
 }
