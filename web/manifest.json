@@ -1,11 +1,11 @@
 {
-    "name": "nex_file",
-    "short_name": "nex_file",
+    "name": "Nex File",
+    "short_name": "Nex File",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#071E36",
+    "theme_color": "#14B8A6",
+    "description": "A dual-pane file manager built with Flutter.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
