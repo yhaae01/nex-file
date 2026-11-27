@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider only exposes paths listed here, and every URI is granted
+    per-intent. `root-path` is required because removable SD cards live under
+    /storage/XXXX-XXXX and are not covered by `external-path`.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path
+        name="primary_external"
+        path="." />
+    <root-path
+        name="device_storage"
+        path="/" />
+</paths>

@@ -1,17 +1,41 @@
-# nex_file
+# Super File Explorer
 
-A new Flutter project.
+A dual-pane Android file manager built with Flutter. Browse internal storage and
+SD cards, manage files in single or Total Commander-style split view, and work
+with ZIP/RAR archives.
 
-## Getting Started
+## Documentation
 
-This project is a starting point for a Flutter application.
+The complete technical specification, architecture, UI flows, edge cases, and
+implementation guide is in
+[`docs/SUPER_FILE_EXPLORER_SPEC.md`](docs/SUPER_FILE_EXPLORER_SPEC.md).
 
-A few resources to get you started if this is your first Flutter project:
+## Run
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+flutter pub get
+flutter run -d <android-device>
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+On first launch, grant **All files access** (`MANAGE_EXTERNAL_STORAGE`). Android
+11+ requires this for full file-manager behavior; media-only permissions are not
+enough to copy, rename, or extract files.
+
+## Checks
+
+```bash
+flutter analyze
+flutter test
+flutter build apk --debug
+```
+
+## Current scope
+
+* Single-pane and responsive split-pane browsing with per-pane breadcrumbs,
+  history, layout, sort, and selection.
+* Copy, move, delete, rename, new folder, ZIP compress, ZIP/RAR extract with
+  preview and conflict policies, and multi-file share via FileProvider.
+* Current-folder quick filter, storage/location switcher, and permission gate.
+
+Known v1 limits (recursive search, background operations, SAF for restricted
+folders, and others) are listed in the specification.
