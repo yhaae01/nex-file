@@ -37,7 +37,9 @@ enum _MenuAction {
 }
 
 class ExplorerScreen extends ConsumerStatefulWidget {
-  const ExplorerScreen({super.key});
+  const ExplorerScreen({super.key, this.initialPath});
+
+  final String? initialPath;
 
   @override
   ConsumerState<ExplorerScreen> createState() => _ExplorerScreenState();
@@ -53,7 +55,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        ref.read(explorerControllerProvider.notifier).initialize();
+        if (widget.initialPath != null && widget.initialPath!.isNotEmpty) {
+          ref
+              .read(explorerControllerProvider.notifier)
+              .openDirectory(PaneId.first, widget.initialPath!);
+        } else {
+          ref.read(explorerControllerProvider.notifier).initialize();
+        }
         ref.read(operationQueueProvider.notifier).restore();
       }
     });
@@ -85,6 +93,13 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
         }
         final parent = p.dirname(explorer.active.directory);
         if (parent != explorer.active.directory) {
+          if (widget.initialPath != null &&
+              p.equals(widget.initialPath!, explorer.active.directory)) {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+              return;
+            }
+          }
           await controller.goUp(explorer.activePane);
           return;
         }
@@ -92,10 +107,21 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
           controller.toggleViewMode();
           return;
         }
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+          return;
+        }
         await SystemNavigator.pop();
       },
       child: Scaffold(
         appBar: AppBar(
+          leading: Navigator.of(context).canPop()
+              ? IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: 'Kembali ke Dashboard',
+                  onPressed: () => Navigator.of(context).pop(),
+                )
+              : null,
           title: const Text(
             'Super File Explorer',
             overflow: TextOverflow.ellipsis,
@@ -559,22 +585,64 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
   }
 
   Future<void> _openFile(FileEntry entry) async {
+    final lower = entry.path.toLowerCase();
+    final isApk = lower.endsWith('.apk') ||
+        lower.endsWith('.xapk') ||
+        lower.endsWith('.apkm');
+
     try {
-      await _native.openFile(entry.path);
+      if (isApk) {
+        await _native.installPackage(entry.path);
+      } else {
+        await _native.openFile(entry.path);
+      }
     } on PlatformException catch (error) {
       if (!mounted) return;
-      _snack(
-        error.message?.isNotEmpty == true
-            ? error.message!
-            : 'No installed app can open this file.',
-      );
+      if (error.code == 'INSTALL_PERMISSION_REQUIRED') {
+        _showInstallPermissionDialog();
+      } else {
+        _snack(
+          error.message?.isNotEmpty == true
+              ? error.message!
+              : 'Tidak ada aplikasi yang dapat membuka file ini.',
+        );
+      }
     } on MissingPluginException {
       if (!mounted) return;
-      _snack('Opening files is available on Android in this build.');
+      _snack('Fitur ini hanya tersedia di Android.');
     } on UnsupportedError {
       if (!mounted) return;
-      _snack('Opening files is available on Android in this build.');
+      _snack('Fitur ini hanya tersedia di Android.');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('Gagal membuka file: $e');
     }
+  }
+
+  void _showInstallPermissionDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.security_rounded, size: 36, color: Colors.orange),
+        title: const Text('Izin Instalasi Diperlukan'),
+        content: const Text(
+          'Untuk menginstal file APK/XAPK, aktifkan izin "Install unknown apps" / "Instal aplikasi tidak dikenal" untuk Nex File pada pengaturan sistem yang telah dibuka.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Tutup'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _native.openInstallSettings();
+            },
+            child: const Text('Buka Pengaturan'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showMoreActions() async {

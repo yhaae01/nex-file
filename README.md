@@ -1,126 +1,136 @@
 # Nex File
 
-Nex File adalah aplikasi pengelola berkas berbasis Flutter yang ditujukan
-terutama untuk Android. Aplikasi ini menyediakan tampilan satu panel maupun dua
-panel, sehingga berkas bisa dijelajahi dan dikelola tanpa sering berpindah
-folder. Proyek juga memiliki kerangka target Flutter untuk desktop dan web;
-fitur akses penyimpanan dan integrasi native saat ini berfokus pada Android.
+Nex File adalah aplikasi pengelola berkas modern berbasis Flutter yang ditujukan terutama untuk platform Android. Aplikasi ini kini dilengkapi dengan **Dashboard Awal** cerdas berbasis kategori & pemantauan kapasitas penyimpanan, serta **File Explorer** canggih dengan mode satu panel (*Single-Pane*) maupun dua panel (*Dual/Split-Pane*) untuk produktivitas maksimal.
 
 <p align="center">
   <img src="assets/icon/icon.png" alt="Ikon aplikasi Nex File" width="160">
 </p>
 
-## Fitur
+---
 
-- Menjelajahi penyimpanan internal dan lokasi umum; tampilan panel dapat berupa
-  daftar atau grid.
-- Mode satu panel dan dua panel responsif dengan navigasi, riwayat, breadcrumb,
-  pengurutan, serta seleksi berkas per panel.
-- Operasi berkas: salin, pindahkan, hapus, ganti nama, dan buat folder.
-- Membuat arsip ZIP serta melihat isi dan mengekstrak arsip ZIP/RAR.
-- Opsi tujuan ekstraksi dan kebijakan saat nama berkas berbenturan.
-- Antrean operasi berurutan yang disimpan di penyimpanan aplikasi, checkpoint,
-  progres, serta jeda dan lanjutkan untuk operasi yang didukung.
-- Filter cepat untuk folder yang sedang dibuka, pemilih lokasi, dan tema terang
-  maupun gelap.
-- Berbagi beberapa berkas melalui Android `FileProvider`.
+## Fitur Utama
 
-## Struktur proyek
+### 1. Dashboard & Pemantauan Penyimpanan
+- **Deteksi Storage Real-time:** Menampilkan kartu penyimpanan untuk **Internal Storage** dan **External SD Card** (bila terpasang) menggunakan API native Android (`StatFs` dan `StorageManager`).
+- **Indikator Kapasitas & Penggunaan:** Menampilkan teks kapasitas `Sisa: XX.XX GB / XXX GB` dan *progress bar* visual dengan indikator warna dinamis.
+- **Navigasi Cepat:** Men-tap kartu penyimpanan langsung membuka File Explorer pada *root path* volume tersebut.
+
+### 2. Grouping Kategori Berkas & Kustomisasi Fleksibel
+- **Kategori Bawaan:** Pengelompokan instan berkas **Images**, **Videos**, **Music**, **Documents**, **Aplikasi (APK)**, dan **Archives**, lengkap dengan jumlah item di masing-masing kategori.
+- **Tampilan Daftar File Kategori:** Membuka kategori menampilkan seluruh berkas terkait dengan pencarian nama, pengurutan (waktu, ukuran, nama), aksi pembukaan, pembagian, serta fitur **Buka di Folder (Reveal in Explorer)**.
+- **Atur / Kustomisasi Kategori:**
+  - Sembunyikan atau tampilkan kategori bawaan maupun custom.
+  - Ubah urutan tampilan kategori (*drag & drop*).
+  - Tambah kategori custom baru (nama, daftar ekstensi, folder cakupan opsional, dan pilihan ikon).
+  - Konfigurasi tersimpan secara persisten di penyimpanan lokal aplikasi (`dashboard_categories.json`).
+
+### 3. Dukungan Instalasi Berkas APK, XAPK, dan APKM
+- **Package Installer Native:** Membuka file APK langsung memicu Package Installer resmi Android tanpa gagal diam-diam.
+- **Sesuai Standar Android Modern:**
+  - Mendeklarasikan izin `REQUEST_INSTALL_PACKAGES`.
+  - Menggunakan Content URI via `FileProvider` dengan konfigurasi jalur lengkap (`root-path`, `external-path`, `files-path`, `cache-path`).
+  - Dilengkapi verifikasi izin sumber tidak dikenal (`canRequestPackageInstalls()`) dengan pengarahan otomatis ke pengaturan sistem Android jika belum aktif.
+- **Dukungan Split APK Bundles (XAPK / APKM):** Instalasi berkas multi-APK / *split APK bundles* menggunakan native Android `PackageInstaller.Session`.
+
+### 4. File Explorer Dual-Pane & Manajemen Berkas
+- **Mode Single & Split Pane:** Jelajahi dua folder sekaligus secara berdampingan untuk transfer berkas antar panel secara cepat.
+- **Operasi Berkas Lengkap:** Salin, pindahkan, hapus, ganti nama, buat folder, serta kompresi ZIP dan ekstraksi ZIP/RAR.
+- **Antrean Operasi Latar Belakang:** Antrean operasi berurutan dengan checkpoint, progres, foreground service, serta kemampuan jeda dan lanjutkan.
+- **Berbagi Berkas:** Kirim satu atau banyak berkas sekaligus melalui Android Share Sheet.
+
+---
+
+## Struktur Proyek
 
 ```text
 .
-├── android/                 Konfigurasi Android dan kode native Kotlin
+├── android/                 Konfigurasi Android, FileProvider, dan handler native Kotlin
 ├── assets/icon/             Ikon master aplikasi
-├── docs/                    Spesifikasi teknis dan batasan versi
+├── docs/                    Spesifikasi teknis dan catatan arsitektur
 ├── ios/                     Konfigurasi target iOS Flutter
 ├── lib/
-│   ├── app.dart             Konfigurasi MaterialApp dan tema
+│   ├── app.dart             Konfigurasi MaterialApp, tema, dan root gate
 │   ├── main.dart            Entry point aplikasi
-│   ├── core/                Utilitas, tema, akses penyimpanan, dan platform
+│   ├── core/                Utilitas, tema, platform channel, dan layanan izin
 │   └── features/
-│       ├── explorer/        Navigasi folder, state panel, dan UI explorer
-│       ├── operations/      Operasi berkas, arsip, dan antrean
-│       └── permissions/     Gate izin akses penyimpanan
+│       ├── dashboard/       Dashboard, model kategori, repository, dan UI kustomisasi
+│       ├── explorer/        Navigasi folder, dual-pane state, dan UI file explorer
+│       ├── operations/      Operasi berkas, ekstraksi arsip, dan antrean pekerjaan
+│       └── permissions/     Gate izin akses penyimpanan penuh (All Files Access)
 ├── linux/                   Runner Linux
-├── macos/                   Runner dan aset macOS
+├── macos/                   Runner macOS
 ├── test/                    Unit test dan widget test
-├── web/                     Runner, manifest, dan ikon web
+├── web/                     Runner dan manifest web
 ├── windows/                 Runner Windows
-├── analysis_options.yaml    Aturan analisis Dart
-└── pubspec.yaml             Metadata, dependensi, dan konfigurasi Flutter
+├── analysis_options.yaml    Aturan linting Dart
+└── pubspec.yaml             Metadata dependensi Flutter
 ```
 
-### Gambaran arsitektur
+---
 
-Kode aplikasi dikelompokkan berdasarkan fitur dengan pemisahan tanggung jawab
-ringan:
+## Menjalankan Aplikasi
 
-- **Explorer** mengelola daftar folder, navigasi, seleksi, dan state kedua panel.
-- **Operations** menangani perubahan berkas dan arsip. Controller mengoordinasi
-  progres dan antrean; layanan data menjalankan operasi filesystem.
-- **Core** berisi komponen lintas fitur seperti tema, utilitas path, akses
-  penyimpanan, serta komunikasi dengan layanan native Android.
-- **Permissions** mengatur pemeriksaan dan permintaan akses penyimpanan.
+Pastikan Flutter SDK (>= 3.13.5 / Flutter 3.47+) telah terpasang.
 
-State dan dependency injection menggunakan Riverpod. Akses filesystem utama
-menggunakan `dart:io`; ekstraksi RAR dan integrasi notifikasi/berbagi memakai
-komponen native Android.
+1. **Unduh dependensi:**
+   ```bash
+   flutter pub get
+   ```
 
-## Menjalankan aplikasi
+2. **Jalankan di perangkat atau emulator Android:**
+   ```bash
+   flutter devices
+   flutter run -d <device-id>
+   ```
 
-Pastikan Flutter SDK tersedia, lalu jalankan dari root proyek:
+3. **Izin Penyimpanan:**
+   Saat pertama kali dibuka di Android 11 ke atas, berikan izin **All files access** (*Kelola semua berkas*) agar aplikasi dapat mengelola penyimpanan perangkat secara penuh.
+   Saat menginstal file APK untuk pertama kalinya, izinkan **Install unknown apps** (*Instal aplikasi tidak dikenal*) pada halaman Pengaturan yang diarahkan oleh aplikasi.
 
-```bash
-flutter pub get
-flutter devices
-flutter run -d <android-device>
-```
+---
 
-Pada Android, berikan izin **All files access** saat diminta agar aplikasi dapat
-mengelola berkas secara penuh. Android 11 ke atas mengatur izin ini melalui
-halaman pengaturan sistem.
+## Pengujian dan Kualitas Kode
 
-## Pengembangan dan pengujian
-
+Menjalankan analisis statis:
 ```bash
 flutter analyze
-flutter test
-flutter run -d <android-device>
 ```
 
-Test yang tersedia mencakup state panel, tampilan explorer, operasi arsip,
-checkpoint pekerjaan, serta pemulihan dan antrean operasi.
+Menjalankan seluruh unit test dan widget test:
+```bash
+flutter test
+```
+
+Pengujian mencakup:
+- Pemetaan dan kecocokan ekstensi kategori berkas (`dashboard_category_test.dart`).
+- Rendering Dashboard, kartu storage, dan navigasi kategori (`dashboard_screen_test.dart`).
+- State panel explorer, seleksi berkas, dan filter (`pane_state_test.dart`, `explorer_screen_test.dart`).
+- Kompresi dan ekstraksi arsip (`archive_service_test.dart`).
+- Antrean operasi, checkpoint, dan pemulihan operasi (`operation_queue_test.dart`, `file_operation_resume_test.dart`).
+
+---
 
 ## Build Android
 
-Build debug:
-
+Build APK Debug:
 ```bash
 flutter build apk --debug
 ```
 
-Build rilis:
-
+Build APK Rilis:
 ```bash
 flutter build apk --release
+```
+
+Build Android App Bundle (AAB):
+```bash
 flutter build appbundle --release
 ```
 
-Hasil APK berada di `build/app/outputs/flutter-apk/`, sedangkan Android App
-Bundle berada di `build/app/outputs/bundle/`.
+Berkas APK hasil build berada di direktori `build/app/outputs/flutter-apk/`.
 
-## Batasan saat ini
+---
 
-- Pencarian/filter hanya berlaku pada folder yang sedang dibuka, bukan pencarian
-  rekursif.
-- Pekerjaan yang terhenti karena proses aplikasi mati tidak otomatis dilanjutkan;
-  pekerjaan tersimpan dan dapat dilanjutkan dari antrean bila didukung.
-- Akses melalui Storage Access Framework untuk `Android/data` dan `Android/obb`
-  belum tersedia.
-- Kata sandi arsip terenkripsi tidak disimpan dalam data antrean, sehingga perlu
-  dimasukkan kembali bila pekerjaan tersebut perlu dijalankan ulang.
-- Runner iOS, desktop, dan web tersedia, tetapi aplikasi dan integrasi native
-  saat ini belum memiliki dukungan fitur setara Android.
+## Lisensi & Catatan
 
-Lihat [spesifikasi teknis](docs/SUPER_FILE_EXPLORER_SPEC.md) untuk rincian
-arsitektur, alur antarmuka, dan batasan implementasi.
+Aplikasi ini dikembangkan untuk penggunaan pribadi dan eksperimen file management tingkat lanjut di Android menggunakan Flutter.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    FileProvider only exposes paths listed here, and every URI is granted
+    FileProvider exposes paths listed here, and every URI is granted
     per-intent. `root-path` is required because removable SD cards live under
     /storage/XXXX-XXXX and are not covered by `external-path`.
 -->
@@ -11,4 +11,16 @@
     <root-path
         name="device_storage"
         path="/" />
+    <files-path
+        name="internal_files"
+        path="." />
+    <cache-path
+        name="internal_cache"
+        path="." />
+    <external-files-path
+        name="external_app_files"
+        path="." />
+    <external-cache-path
+        name="external_app_cache"
+        path="." />
 </paths>
