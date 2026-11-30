@@ -305,7 +305,7 @@ class MainActivity : FlutterActivity() {
                     if (!entry.isDirectory && entryName.endsWith(".apk", ignoreCase = true)) {
                         val cleanName = File(entryName).name
                         val inputStream = zipFile.getInputStream(entry)
-                        val outputStream = session.openOutputStream(cleanName)
+                        val outputStream = session.openWrite(cleanName, 0, entry.size)
                         inputStream.copyTo(outputStream)
                         session.fsync(outputStream)
                         inputStream.close()
