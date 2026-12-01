@@ -16,13 +16,35 @@ class DashboardScreen extends ConsumerStatefulWidget {
   ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+class _DashboardScreenState extends ConsumerState<DashboardScreen>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(dashboardControllerProvider.notifier).initialize();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Files may be deleted while the app is in the background (or from other
+    // apps), so re-read the volume stats whenever the dashboard resumes.
+    if (state == AppLifecycleState.resumed) {
+      ref.read(dashboardControllerProvider.notifier).refreshStorage();
+    }
+  }
+
+  Future<void> _refreshStorage() async {
+    if (!mounted) return;
+    await ref.read(dashboardControllerProvider.notifier).refreshStorage();
   }
 
   @override
@@ -213,20 +235,29 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
-  void _openStorage(BuildContext context, StorageVolumeInfo storage) {
-    Navigator.of(context).push(
+  Future<void> _openStorage(
+    BuildContext context,
+    StorageVolumeInfo storage,
+  ) async {
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ExplorerScreen(initialPath: storage.path),
       ),
     );
+    // Deletions in the explorer may have changed the volume stats.
+    await _refreshStorage();
   }
 
-  void _openCategory(BuildContext context, DashboardCategory category) {
-    Navigator.of(context).push(
+  Future<void> _openCategory(
+    BuildContext context,
+    DashboardCategory category,
+  ) async {
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => CategoryFilesScreen(category: category),
       ),
     );
+    await _refreshStorage();
   }
 
   void _openCustomize(BuildContext context) {

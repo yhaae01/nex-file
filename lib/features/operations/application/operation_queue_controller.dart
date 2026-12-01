@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../../../core/models/operation_types.dart';
 import '../../../core/platform/foreground_operation_service.dart';
 import '../../../core/utils/path_utils.dart';
+import '../../dashboard/application/dashboard_controller.dart';
 import '../data/file_operation_service.dart';
 import '../data/operation_queue_store.dart';
 import '../domain/archive_service.dart';
@@ -391,6 +392,15 @@ class OperationQueueController extends Notifier<OperationQueueState> {
 
     if (result.success) _passwords.remove(job.id);
     _waiters.remove(job.id)?.complete(result);
+
+    // Deleting files changes the volume's free/used space, so refresh the
+    // dashboard figures right away instead of waiting for a manual refresh.
+    // This covers single and multiple deletes as well as resumed/queued jobs.
+    if (result.success && job.kind == OperationJobKind.delete) {
+      unawaited(
+        ref.read(dashboardControllerProvider.notifier).refreshStorage(),
+      );
+    }
     return result;
   }
 

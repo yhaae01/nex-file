@@ -115,6 +115,20 @@ class DashboardController extends Notifier<DashboardState> {
     }
   }
 
+  /// Re-reads only the storage volume capacity stats.
+  ///
+  /// Deletions and app resumes call this instead of [refresh] so the free/used
+  /// figures update immediately without triggering an expensive category scan.
+  Future<void> refreshStorage() async {
+    try {
+      final volumes = await _channel.getStorageVolumes();
+      if (!ref.mounted) return;
+      state = state.copyWith(storages: volumes);
+    } catch (_) {
+      // Keep the previous figures if the volume query fails.
+    }
+  }
+
   Future<void> toggleCategoryVisibility(String id) async {
     final updated = state.categories.map((c) {
       if (c.id == id) {
