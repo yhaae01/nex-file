@@ -154,6 +154,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
               padding: const EdgeInsets.only(bottom: 12),
               child: _StorageCard(
                 storage: storage,
+                isRefreshing: state.isRefreshingStorage,
                 onTap: () => _openStorage(context, storage),
               ),
             ),
@@ -270,9 +271,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
 }
 
 class _StorageCard extends StatelessWidget {
-  const _StorageCard({required this.storage, required this.onTap});
+  const _StorageCard({
+    required this.storage,
+    required this.isRefreshing,
+    required this.onTap,
+  });
 
   final StorageVolumeInfo storage;
+  final bool isRefreshing;
   final VoidCallback onTap;
 
   @override
@@ -372,11 +378,27 @@ class _StorageCard extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  Text(
-                    '${(usagePercent * 100).toStringAsFixed(1)}% terpakai',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      if (isRefreshing) ...<Widget>[
+                        SizedBox(
+                          width: 11,
+                          height: 11,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.6,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        '${(usagePercent * 100).toStringAsFixed(1)}% terpakai',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

@@ -393,12 +393,15 @@ class OperationQueueController extends Notifier<OperationQueueState> {
     if (result.success) _passwords.remove(job.id);
     _waiters.remove(job.id)?.complete(result);
 
-    // Deleting files changes the volume's free/used space, so refresh the
-    // dashboard figures right away instead of waiting for a manual refresh.
-    // This covers single and multiple deletes as well as resumed/queued jobs.
+    // Deleting files changes the volume's free/used space and the cached
+    // category lists, so update the dashboard right away instead of waiting
+    // for a manual refresh. The job payload covers single and multiple deletes
+    // as well as resumed/queued jobs (already-removed paths are harmless here).
     if (result.success && job.kind == OperationJobKind.delete) {
       unawaited(
-        ref.read(dashboardControllerProvider.notifier).refreshStorage(),
+        ref
+            .read(dashboardControllerProvider.notifier)
+            .refreshAfterDelete(_stringList(job.payload['paths'])),
       );
     }
     return result;

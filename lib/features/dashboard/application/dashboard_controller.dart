@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../core/platform/native_file_channel.dart';
 import '../../explorer/domain/entities/file_entry.dart';
@@ -14,6 +15,7 @@ class DashboardState {
     required this.categoryFiles,
     this.isLoading = false,
     this.isScanning = false,
+    this.isRefreshingStorage = false,
     this.error,
   });
 
@@ -23,6 +25,7 @@ class DashboardState {
   final Map<String, List<FileEntry>> categoryFiles;
   final bool isLoading;
   final bool isScanning;
+  final bool isRefreshingStorage;
   final String? error;
 
   List<DashboardCategory> get visibleCategories =>
@@ -35,6 +38,7 @@ class DashboardState {
     Map<String, List<FileEntry>>? categoryFiles,
     bool? isLoading,
     bool? isScanning,
+    bool? isRefreshingStorage,
     String? error,
   }) {
     return DashboardState(
@@ -44,6 +48,7 @@ class DashboardState {
       categoryFiles: categoryFiles ?? this.categoryFiles,
       isLoading: isLoading ?? this.isLoading,
       isScanning: isScanning ?? this.isScanning,
+      isRefreshingStorage: isRefreshingStorage ?? this.isRefreshingStorage,
       error: error,
     );
   }
@@ -120,13 +125,56 @@ class DashboardController extends Notifier<DashboardState> {
   /// Deletions and app resumes call this instead of [refresh] so the free/used
   /// figures update immediately without triggering an expensive category scan.
   Future<void> refreshStorage() async {
+    // A refresh that is already in flight will pick up the latest values.
+    if (state.isRefreshingStorage) return;
+    state = state.copyWith(isRefreshingStorage: true);
     try {
       final volumes = await _channel.getStorageVolumes();
       if (!ref.mounted) return;
       state = state.copyWith(storages: volumes);
     } catch (_) {
       // Keep the previous figures if the volume query fails.
+    } finally {
+      if (ref.mounted) {
+        state = state.copyWith(isRefreshingStorage: false);
+      }
     }
+  }
+
+  /// Applies the paths removed by a successful delete to the cached category
+  /// file lists, then refreshes the volume capacity figures.
+  ///
+  /// Recomputing from the cached lists avoids a full storage rescan while still
+  /// keeping the dashboard counts in sync with the deletion.
+  Future<void> refreshAfterDelete(List<String> deletedPaths) async {
+    if (deletedPaths.isNotEmpty) {
+      final roots = deletedPaths.map(p.normalize).toList();
+
+      bool isDeleted(String path) {
+        final candidate = p.normalize(path);
+        for (final root in roots) {
+          if (candidate == root || p.isWithin(root, candidate)) return true;
+        }
+        return false;
+      }
+
+      final updatedFiles = <String, List<FileEntry>>{};
+      final updatedCounts = Map<String, int>.from(state.categoryCounts);
+      state.categoryFiles.forEach((id, files) {
+        final remaining = files
+            .where((entry) => !isDeleted(entry.path))
+            .toList();
+        updatedFiles[id] = remaining;
+        updatedCounts[id] = remaining.length;
+      });
+
+      state = state.copyWith(
+        categoryFiles: updatedFiles,
+        categoryCounts: updatedCounts,
+      );
+    }
+
+    await refreshStorage();
   }
 
   Future<void> toggleCategoryVisibility(String id) async {
