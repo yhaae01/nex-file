@@ -91,6 +91,10 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
           controller.clearSelection(explorer.activePane);
           return;
         }
+        if (explorer.active.showingStoragePicker) {
+          await controller.hideStoragePicker(explorer.activePane);
+          return;
+        }
         final parent = p.dirname(explorer.active.directory);
         if (parent != explorer.active.directory) {
           if (widget.initialPath != null &&

@@ -48,11 +48,24 @@ class BrowserPane extends ConsumerWidget {
             _PaneHeader(
               pane: pane,
               isActive: isActive,
-              onBack: pane.canGoBack ? () => controller.goBack(paneId) : null,
-              onForward: pane.canGoForward
+              onHome: () {
+                if (pane.showingStoragePicker) {
+                  controller.hideStoragePicker(paneId);
+                } else {
+                  controller.showStoragePicker(paneId);
+                }
+              },
+              onBack: pane.showingStoragePicker
+                  ? () {
+                      controller.hideStoragePicker(paneId);
+                    }
+                  : (pane.canGoBack ? () => controller.goBack(paneId) : null),
+              onForward: !pane.showingStoragePicker && pane.canGoForward
                   ? () => controller.goForward(paneId)
                   : null,
-              onUp: () => controller.goUp(paneId),
+              onUp: pane.showingStoragePicker
+                  ? null
+                  : () => controller.goUp(paneId),
               onRefresh: () => controller.refreshPane(paneId),
               onToggleLayout: () => controller.toggleLayout(paneId),
               onNavigate: (path) => controller.openDirectory(paneId, path),
@@ -86,6 +99,10 @@ class BrowserPane extends ConsumerWidget {
   ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+
+    if (pane.showingStoragePicker) {
+      return _PaneStoragePicker(paneId: pane.id);
+    }
 
     if (pane.isLoading && pane.entries.isEmpty) {
       return const Center(child: CircularProgressIndicator());
@@ -257,6 +274,7 @@ class _PaneHeader extends StatelessWidget {
   const _PaneHeader({
     required this.pane,
     required this.isActive,
+    required this.onHome,
     required this.onBack,
     required this.onForward,
     required this.onUp,
@@ -267,9 +285,10 @@ class _PaneHeader extends StatelessWidget {
 
   final PaneState pane;
   final bool isActive;
+  final VoidCallback onHome;
   final VoidCallback? onBack;
   final VoidCallback? onForward;
-  final VoidCallback onUp;
+  final VoidCallback? onUp;
   final VoidCallback onRefresh;
   final VoidCallback onToggleLayout;
   final ValueChanged<String> onNavigate;
@@ -310,6 +329,12 @@ class _PaneHeader extends StatelessWidget {
             ),
             const SizedBox(width: 4),
             _CompactIconButton(
+              icon: Icons.home_rounded,
+              tooltip: 'Home / Storage',
+              onPressed: onHome,
+              highlighted: pane.showingStoragePicker,
+            ),
+            _CompactIconButton(
               icon: Icons.arrow_back_ios_new_rounded,
               tooltip: 'Back',
               onPressed: onBack,
@@ -326,7 +351,9 @@ class _PaneHeader extends StatelessWidget {
             ),
             const SizedBox(width: 2),
             Expanded(
-              child: _Breadcrumb(path: pane.directory, onTap: onNavigate),
+              child: pane.showingStoragePicker
+                  ? _StoragePickerBreadcrumb()
+                  : _Breadcrumb(path: pane.directory, onTap: onNavigate),
             ),
             _CompactIconButton(
               icon: Icons.refresh_rounded,
@@ -354,21 +381,55 @@ class _CompactIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.highlighted = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return IconButton(
       tooltip: tooltip,
       onPressed: onPressed,
       icon: Icon(icon, size: 17),
+      color: highlighted ? scheme.primary : null,
+      style: highlighted
+          ? IconButton.styleFrom(backgroundColor: scheme.primaryContainer)
+          : null,
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
       constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+    );
+  }
+}
+
+class _StoragePickerBreadcrumb extends StatelessWidget {
+  const _StoragePickerBreadcrumb();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Row(
+      children: <Widget>[
+        Icon(Icons.home_rounded, size: 14, color: scheme.onSurfaceVariant),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            'Home / Storage',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: scheme.onSurface,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -452,6 +513,254 @@ class _Crumb extends StatelessWidget {
           style: onTap == null
               ? const TextStyle(fontWeight: FontWeight.w700)
               : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// Home view shown inside a pane. It lists only mounted storage volumes, so
+/// the protected `/storage` mount point is never listed.
+class _PaneStoragePicker extends ConsumerWidget {
+  const _PaneStoragePicker({required this.paneId});
+
+  final PaneId paneId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final volumes = ref.watch(storageVolumesProvider);
+    final controller = ref.read(explorerControllerProvider.notifier);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        ref.invalidate(storageVolumesProvider);
+        try {
+          await ref.read(storageVolumesProvider.future);
+        } catch (_) {
+          // The error state below already explains the failure.
+        }
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 20),
+        children: <Widget>[
+          Text(
+            'Home',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Pilih penyimpanan untuk dibuka di pane ini.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 14),
+          volumes.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (error, _) => Column(
+              children: <Widget>[
+                Icon(
+                  Icons.storage_outlined,
+                  size: 42,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Tidak dapat memuat daftar penyimpanan.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  '$error',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.tonalIcon(
+                  onPressed: () => ref.invalidate(storageVolumesProvider),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Coba lagi'),
+                ),
+              ],
+            ),
+            data: (items) {
+              if (items.isEmpty) {
+                return Column(
+                  children: <Widget>[
+                    Icon(
+                      Icons.storage_outlined,
+                      size: 42,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Tidak ada penyimpanan yang terdeteksi.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton.tonalIcon(
+                      onPressed: () => ref.invalidate(storageVolumesProvider),
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Pindai ulang'),
+                    ),
+                  ],
+                );
+              }
+
+              return Column(
+                children: <Widget>[
+                  for (final volume in items)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _StorageVolumeTile(
+                        title: volume.isRemovable
+                            ? 'External Storage (SD Card)'
+                            : 'Internal Storage',
+                        volumeName: volume.name,
+                        isRemovable: volume.isRemovable,
+                        totalBytes: volume.totalBytes,
+                        availableBytes: volume.availableBytes,
+                        onTap: () =>
+                            controller.openDirectory(paneId, volume.path),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StorageVolumeTile extends StatelessWidget {
+  const _StorageVolumeTile({
+    required this.title,
+    required this.volumeName,
+    required this.isRemovable,
+    required this.totalBytes,
+    required this.availableBytes,
+    required this.onTap,
+  });
+
+  final String title;
+  final String volumeName;
+  final bool isRemovable;
+  final int totalBytes;
+  final int availableBytes;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasStats = totalBytes > 0;
+    final usedBytes = hasStats ? (totalBytes - availableBytes).clamp(0, totalBytes) : 0;
+    final usagePercent = hasStats ? (usedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+    final accent = isRemovable ? Colors.amber.shade800 : scheme.primary;
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      isRemovable
+                          ? Icons.sd_card_rounded
+                          : Icons.phone_android_rounded,
+                      color: accent,
+                      size: 23,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (volumeName.isNotEmpty && volumeName != title)
+                          Text(
+                            volumeName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+              if (hasStats) ...<Widget>[
+                const SizedBox(height: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(5),
+                  child: LinearProgressIndicator(
+                    value: usagePercent,
+                    minHeight: 7,
+                    backgroundColor: scheme.surfaceContainerHighest,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Sisa ${formatBytes(availableBytes)} dari ${formatBytes(totalBytes)}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

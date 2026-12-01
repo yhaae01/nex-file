@@ -28,6 +28,7 @@ class PaneState {
     this.layout = PaneLayout.list,
     this.isLoading = false,
     this.hasLoaded = false,
+    this.showingStoragePicker = false,
     this.error,
     this.filter = '',
     this.history = const <String>[],
@@ -51,6 +52,9 @@ class PaneState {
   final PaneLayout layout;
   final bool isLoading;
   final bool hasLoaded;
+
+  /// When true the pane shows the Home / Storage picker instead of a folder.
+  final bool showingStoragePicker;
   final String? error;
   final String filter;
   final List<String> history;
@@ -104,6 +108,7 @@ class PaneState {
     PaneLayout? layout,
     bool? isLoading,
     bool? hasLoaded,
+    bool? showingStoragePicker,
     Object? error = _unset,
     String? filter,
     List<String>? history,
@@ -119,6 +124,7 @@ class PaneState {
       layout: layout ?? this.layout,
       isLoading: isLoading ?? this.isLoading,
       hasLoaded: hasLoaded ?? this.hasLoaded,
+      showingStoragePicker: showingStoragePicker ?? this.showingStoragePicker,
       error: identical(error, _unset) ? this.error : error as String?,
       filter: filter ?? this.filter,
       history: history ?? this.history,

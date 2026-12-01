@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/platform/native_file_channel.dart';
+import '../../../core/utils/path_utils.dart';
+import '../../dashboard/domain/storage_volume_info.dart';
 import '../data/local_file_system_repository.dart';
 import '../domain/entities/file_entry.dart';
 import '../domain/repositories/file_system_repository.dart';
@@ -11,6 +14,26 @@ import 'explorer_state.dart';
 
 final Provider<FileSystemRepository> fileSystemRepositoryProvider =
     Provider<FileSystemRepository>((ref) => const LocalFileSystemRepository());
+
+final Provider<NativeFileChannel> nativeFileChannelProvider =
+    Provider<NativeFileChannel>((ref) => const NativeFileChannel());
+
+/// Browsable storage roots offered by each pane's Home picker. Raw `/storage`
+/// mount points and volumes that are not actually mounted are filtered out.
+final FutureProvider<List<StorageVolumeInfo>> storageVolumesProvider =
+    FutureProvider<List<StorageVolumeInfo>>((ref) async {
+      final volumes = await ref
+          .watch(nativeFileChannelProvider)
+          .getStorageVolumes();
+      return volumes
+          .where(
+            (volume) =>
+                volume.path.isNotEmpty &&
+                isBrowsableStoragePath(volume.path) &&
+                entityExists(volume.path),
+          )
+          .toList();
+    });
 
 final NotifierProvider<ExplorerController, ExplorerState>
 explorerControllerProvider =
@@ -62,8 +85,35 @@ class ExplorerController extends Notifier<ExplorerState> {
 
   Future<void> ensurePaneLoaded(PaneId id) async {
     final pane = state.pane(id);
-    if (pane.hasLoaded || pane.isLoading) return;
+    if (pane.hasLoaded || pane.isLoading || pane.showingStoragePicker) return;
     await _loadPane(id, pane.directory);
+  }
+
+  /// Shows the Home / Storage picker inside [id] without listing `/storage`.
+  void showStoragePicker(PaneId id) {
+    state = state.copyWith(activePane: id);
+    _setStoragePicker(id);
+  }
+
+  /// Leaves the picker and restores the folder that was open in [id].
+  Future<void> hideStoragePicker(PaneId id) async {
+    final pane = state.pane(id);
+    if (!pane.showingStoragePicker) return;
+    await _loadPane(id, pane.directory, resetSelection: false);
+  }
+
+  void _setStoragePicker(PaneId id) {
+    final pane = state.pane(id);
+    _updatePane(
+      pane.copyWith(
+        showingStoragePicker: true,
+        entries: const <FileEntry>[],
+        isLoading: false,
+        error: null,
+        selectedPaths: const <String>{},
+        filter: '',
+      ),
+    );
   }
 
   void setActivePane(PaneId id) {
@@ -84,13 +134,28 @@ class ExplorerController extends Notifier<ExplorerState> {
 
   Future<void> openDirectory(PaneId id, String directory) async {
     state = state.copyWith(activePane: id);
+    if (!isBrowsableStoragePath(directory)) {
+      _setStoragePicker(id);
+      return;
+    }
     await _loadPane(id, directory, recordHistory: true);
   }
 
   Future<void> goUp(PaneId id) async {
-    final current = state.pane(id).directory;
-    final parent = p.dirname(current);
-    if (parent == current) return;
+    final pane = state.pane(id);
+    if (pane.showingStoragePicker) return;
+    // A storage root has a synthetic parent (`/storage/emulated`) that cannot
+    // be listed, so Up from a volume root returns to the picker instead.
+    if (isStorageRootPath(pane.directory)) {
+      showStoragePicker(id);
+      return;
+    }
+    final parent = p.dirname(pane.directory);
+    if (parent == pane.directory) return;
+    if (!isBrowsableStoragePath(parent)) {
+      showStoragePicker(id);
+      return;
+    }
     await openDirectory(id, parent);
   }
 
@@ -114,11 +179,20 @@ class ExplorerController extends Notifier<ExplorerState> {
 
   Future<void> refreshPane(PaneId id) async {
     final pane = state.pane(id);
+    if (pane.showingStoragePicker) {
+      ref.invalidate(storageVolumesProvider);
+      return;
+    }
     await _loadPane(id, pane.directory, resetSelection: false);
   }
 
   Future<void> refreshAll() async {
-    final loaded = state.panes.values.where((pane) => pane.hasLoaded).toList();
+    if (state.panes.values.any((pane) => pane.showingStoragePicker)) {
+      ref.invalidate(storageVolumesProvider);
+    }
+    final loaded = state.panes.values
+        .where((pane) => pane.hasLoaded && !pane.showingStoragePicker)
+        .toList();
     await Future.wait<void>(
       loaded.map(
         (pane) => _loadPane(pane.id, pane.directory, resetSelection: false),
@@ -195,6 +269,11 @@ class ExplorerController extends Notifier<ExplorerState> {
     bool resetHistory = false,
     bool resetSelection = true,
   }) async {
+    if (!isBrowsableStoragePath(directory)) {
+      _setStoragePicker(id);
+      return;
+    }
+
     final generation = (_loadGeneration[id] ?? 0) + 1;
     _loadGeneration[id] = generation;
 
@@ -217,6 +296,7 @@ class ExplorerController extends Notifier<ExplorerState> {
         directory: directory,
         isLoading: true,
         hasLoaded: true,
+        showingStoragePicker: false,
         error: null,
         history: history,
         historyIndex: historyIndex,

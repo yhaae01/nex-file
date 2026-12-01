@@ -13,6 +13,43 @@ bool entityExists(String path) {
 
 bool entityExistsSync(String path) => entityExists(path);
 
+/// Volume roots on Android that can be browsed directly.
+const Set<String> _primaryStorageRoots = <String>{
+  '/storage/emulated/0',
+  '/storage/self/primary',
+  '/sdcard',
+};
+
+final RegExp _removableStorageRoot = RegExp(
+  r'^/(?:storage|mnt/media_rw)/[0-9A-Za-z]{4}-[0-9A-Za-z]{4}$',
+);
+
+/// True when [path] is a storage volume root (internal storage or SD card).
+bool isStorageRootPath(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  return _primaryStorageRoots.contains(normalized) ||
+      _removableStorageRoot.hasMatch(normalized);
+}
+
+/// False for Android's protected `/storage` mount point and its aliases
+/// (`/storage/emulated`, `/storage/self`, ...), which throw
+/// "Permission denied" when listed. Volume roots and their descendants pass.
+/// Non-Android paths pass unchanged.
+bool isBrowsableStoragePath(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  if (normalized == '/storage') return false;
+  if (!normalized.startsWith('/storage/')) return true;
+
+  final segments = p.split(normalized);
+  if (segments.length < 4) return false;
+
+  return switch (segments[2]) {
+    'emulated' => segments[3] == '0',
+    'self' => segments[3] == 'primary',
+    _ => true,
+  };
+}
+
 /// True when [child] is [parent] itself or lives below it.
 ///
 /// This is a lexical check; callers that accept symlinks must resolve them
