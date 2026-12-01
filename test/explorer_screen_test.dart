@@ -91,4 +91,42 @@ void main() {
 
     expect(find.text('hello.txt'), findsOneWidget);
   });
+
+  testWidgets('Switch location offers the Home / Storage picker', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          fileSystemRepositoryProvider.overrideWithValue(_FakeRepository()),
+          storageVolumesProvider.overrideWith(
+            (ref) async => <StorageVolumeInfo>[
+              const StorageVolumeInfo(
+                id: 'internal',
+                name: 'Internal Storage',
+                path: '/test',
+                isRemovable: false,
+                totalBytes: 1000,
+                availableBytes: 400,
+                usedBytes: 600,
+              ),
+            ],
+          ),
+        ],
+        child: const MaterialApp(home: ExplorerScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch location'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Home / Storage'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Internal Storage'), findsOneWidget);
+    expect(find.text('hello.txt'), findsNothing);
+  });
 }

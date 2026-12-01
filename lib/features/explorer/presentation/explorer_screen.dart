@@ -727,15 +727,18 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
 
   Future<void> _showLocations() async {
     final paneId = ref.read(explorerControllerProvider).activePane;
-    final chosen = await showModalBottomSheet<String>(
+    final chosen = await showModalBottomSheet<_LocationSelection>(
       context: context,
       showDragHandle: true,
       builder: (_) => const _LocationsSheet(),
     );
     if (chosen == null || !mounted) return;
-    await ref
-        .read(explorerControllerProvider.notifier)
-        .openDirectory(paneId, chosen);
+    final controller = ref.read(explorerControllerProvider.notifier);
+    if (chosen.showHomeStorage) {
+      controller.showStoragePicker(paneId);
+      return;
+    }
+    await controller.openDirectory(paneId, chosen.path!);
   }
 
   Future<void> _showSortSheet(PaneId paneId) {
@@ -818,6 +821,18 @@ class _MenuRow extends StatelessWidget {
   }
 }
 
+/// Result of the Switch location sheet: either a folder to open or a request
+/// to show the Home / Storage picker inside the active pane.
+class _LocationSelection {
+  const _LocationSelection.path(this.path) : showHomeStorage = false;
+  const _LocationSelection.homeStorage()
+    : path = null,
+      showHomeStorage = true;
+
+  final String? path;
+  final bool showHomeStorage;
+}
+
 class _LocationsSheet extends ConsumerWidget {
   const _LocationsSheet();
 
@@ -831,28 +846,45 @@ class _LocationsSheet extends ConsumerWidget {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.62,
         ),
-        child: locations.when(
-          loading: () => const Padding(
-            padding: EdgeInsets.all(48),
-            child: Center(child: CircularProgressIndicator()),
-          ),
-          error: (error, _) => Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text('Could not discover storage: $error'),
-          ),
-          data: (items) {
-            return ListView(
-              shrinkWrap: true,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                  child: Text(
-                    'Switch location',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+        child: ListView(
+          shrinkWrap: true,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                'Switch location',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
                 ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.home_rounded),
+              title: const Text('Home / Storage'),
+              subtitle: const Text(
+                'Internal or external storage',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () => Navigator.of(
+                context,
+              ).pop(const _LocationSelection.homeStorage()),
+            ),
+            const Divider(height: 1),
+            ...locations.when(
+              loading: () => const <Widget>[
+                Padding(
+                  padding: EdgeInsets.all(48),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ],
+              error: (error, _) => <Widget>[
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text('Could not discover storage: $error'),
+                ),
+              ],
+              data: (items) => <Widget>[
                 if (items.isEmpty)
                   const ListTile(
                     leading: Icon(Icons.info_outline),
@@ -871,12 +903,14 @@ class _LocationsSheet extends ConsumerWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    onTap: () => Navigator.of(context).pop(location.path),
+                    onTap: () => Navigator.of(
+                      context,
+                    ).pop(_LocationSelection.path(location.path)),
                   ),
-                const SizedBox(height: 8),
               ],
-            );
-          },
+            ),
+            const SizedBox(height: 8),
+          ],
         ),
       ),
     );
