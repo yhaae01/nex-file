@@ -10,7 +10,7 @@ class NativeFileChannel {
   const NativeFileChannel();
 
   static const MethodChannel _channel = MethodChannel(
-    'com.superfileexplorer/native',
+    'com.nexfile/native',
   );
 
   Future<void> shareFiles(List<String> paths) async {

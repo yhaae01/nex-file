@@ -127,7 +127,7 @@ class _ExplorerScreenState extends ConsumerState<ExplorerScreen> {
                 )
               : null,
           title: const Text(
-            'Super File Explorer',
+            'Nex File',
             overflow: TextOverflow.ellipsis,
           ),
           actions: <Widget>[

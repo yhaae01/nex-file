@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Central theme for Super File Explorer.
+/// Central theme for Nex File.
 ///
 /// The palette is intentionally calm (teal seed) so that file-type icons and
 /// the active-pane accent are the only strong colours on screen.

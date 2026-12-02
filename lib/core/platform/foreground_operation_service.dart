@@ -13,7 +13,7 @@ class ForegroundOperationService {
   const ForegroundOperationService._();
 
   static const MethodChannel _channel = MethodChannel(
-    'com.superfileexplorer/foreground',
+    'com.nexfile/foreground',
   );
 
   static bool _active = false;

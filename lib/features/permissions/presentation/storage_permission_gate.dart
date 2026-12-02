@@ -76,10 +76,10 @@ class _StoragePermissionGateState extends ConsumerState<StoragePermissionGate>
         return _PermissionScaffold(
           title: 'Allow access to your files',
           message: permanentlyDenied
-              ? 'Full storage access is turned off for Super File Explorer. '
+              ? 'Full storage access is turned off for Nex File. '
                     'Enable "All files access" in system settings to browse and '
                     'manage files.'
-              : 'Super File Explorer needs full storage access to browse '
+              : 'Nex File needs full storage access to browse '
                     'internal storage and SD cards, copy files, and work with '
                     'archives. Media-only access is not enough for a file manager.',
           primaryLabel: _requesting

@@ -43,7 +43,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Super File Explorer'), findsOneWidget);
+    expect(find.text('Nex File'), findsOneWidget);
     expect(find.text('hello.txt'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Split pane'));

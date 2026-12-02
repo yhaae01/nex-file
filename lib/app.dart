@@ -4,8 +4,8 @@ import 'core/theme/app_theme.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
 import 'features/permissions/presentation/storage_permission_gate.dart';
 
-class SuperFileExplorerApp extends StatelessWidget {
-  const SuperFileExplorerApp({super.key});
+class NexFileApp extends StatelessWidget {
+  const NexFileApp({super.key});
 
   @override
   Widget build(BuildContext context) {

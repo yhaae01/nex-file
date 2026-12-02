@@ -29,7 +29,7 @@ import java.util.zip.ZipFile
  * The channel name must match `NativeFileChannel` on the Dart side.
  */
 class MainActivity : FlutterActivity() {
-    private val channelName = "com.superfileexplorer/native"
+    private val channelName = "com.nexfile/native"
 
     companion object {
         const val ACTION_INSTALL_COMPLETE = "com.example.nex_file.INSTALL_COMPLETE"
@@ -71,7 +71,7 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "com.superfileexplorer/foreground",
+            "com.nexfile/foreground",
         ).setMethodCallHandler { call, result ->
             try {
                 when (call.method) {

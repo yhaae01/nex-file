@@ -5,5 +5,5 @@ import 'app.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const ProviderScope(child: SuperFileExplorerApp()));
+  runApp(const ProviderScope(child: NexFileApp()));
 }

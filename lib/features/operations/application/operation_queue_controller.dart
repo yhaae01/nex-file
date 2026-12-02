@@ -299,7 +299,7 @@ class OperationQueueController extends Notifier<OperationQueueState> {
 
     state = state.copyWith(processing: true);
     await ForegroundOperationService.start(
-      title: 'Super File Explorer',
+      title: 'Nex File',
       text: 'Starting queued operation...',
       fraction: null,
     );
@@ -346,7 +346,7 @@ class OperationQueueController extends Notifier<OperationQueueState> {
     state = state.copyWith(activeJobId: job.id, processing: true);
     await _persist();
     await ForegroundOperationService.update(
-      title: 'Super File Explorer',
+      title: 'Nex File',
       text: job.label,
       fraction: null,
       force: true,

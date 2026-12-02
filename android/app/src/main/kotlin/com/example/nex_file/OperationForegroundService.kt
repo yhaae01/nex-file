@@ -20,7 +20,7 @@ class OperationForegroundService : Service() {
         @Volatile
         var instance: OperationForegroundService? = null
 
-        const val ACTION_START = "com.superfileexplorer.foreground.START"
+        const val ACTION_START = "com.nexfile.foreground.START"
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
